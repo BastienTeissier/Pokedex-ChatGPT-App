@@ -2,6 +2,7 @@ import { Spinner } from "@/components/ui/shadcn-io/spinner";
 import "@/index.css";
 
 import { mountWidget, useToolOutput } from "skybridge/web";
+import { useState } from "react";
 
 type Pokemon = {
   name: string;
@@ -138,6 +139,57 @@ const typesToClassnames: Record<
 
 function Pokemon() {
   const pokemon = useToolOutput() as Pokemon | null;
+  const [catching, setCatching] = useState(false);
+  const [catchResult, setCatchResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  const handleCatch = async () => {
+    if (!pokemon || !window.openai) return;
+
+    setCatching(true);
+    setCatchResult(null);
+
+    try {
+      // Get Pokemon ID from _meta
+      const pokemonId = (window.openai as any).toolResponseMetadata?.id;
+
+      // Generate a user ID (in production, this would come from ChatGPT's user context)
+      // For now, we'll use a simple approach - you might want to use window.openai.userId if available
+      const userId =
+        "user_" +
+        (localStorage.getItem("userId") ||
+          (() => {
+            const newId = Math.random().toString(36).substring(7);
+            localStorage.setItem("userId", newId);
+            return newId;
+          })());
+
+      // Call the catch_pokemon MCP tool
+      const response = await window.openai.callTool("catch_pokemon", {
+        pokemonId,
+        pokemonName: pokemon.name,
+        imageUrl: pokemon.imageUrl,
+        types: pokemon.types.map((t) => t.id),
+        userId,
+      });
+
+      setCatchResult({
+        success: true,
+        message: response.result,
+      });
+
+      // Optional: Send follow-up message to ChatGPT
+      await window.openai.sendFollowUpMessage({
+        prompt: `I just caught ${pokemon.name}!`,
+      });
+    } catch (error) {
+      setCatchResult({
+        success: false,
+        message: error instanceof Error ? error.message : "Failed to catch Pokemon",
+      });
+    } finally {
+      setCatching(false);
+    }
+  };
 
   if (!pokemon) {
     return (
@@ -150,7 +202,7 @@ function Pokemon() {
   return (
     <div className={`p-4 rounded-xl flex flex-row gap-4 ${typesToClassnames[pokemon.types[0].id].background.widget}`}>
       <img src={pokemon.imageUrl} alt={pokemon.name} className="object-contain drop-shadow-2xl" />
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2 flex-1">
         <Tile color={pokemon.types[0].id}>
           <div className="flex flex-row justify-between items-center">
             <div>
@@ -167,6 +219,30 @@ function Pokemon() {
           </div>
           <p className="text-gray-500">{pokemon.description}</p>
         </Tile>
+
+        {/* Catch Button */}
+        <button
+          onClick={handleCatch}
+          disabled={catching}
+          className={`
+            px-4 py-2 rounded-lg font-semibold text-white transition-all
+            ${catching ? "bg-gray-400 cursor-not-allowed" : "bg-red-500 hover:bg-red-600 active:scale-95"}
+          `}
+        >
+          {catching ? "Catching..." : "Catch Pokemon!"}
+        </button>
+
+        {/* Catch Result */}
+        {catchResult && (
+          <div
+            className={`
+            p-3 rounded-lg text-sm
+            ${catchResult.success ? "bg-green-100 text-green-800" : "bg-red-100 text-red-800"}
+          `}
+          >
+            {catchResult.message}
+          </div>
+        )}
       </div>
     </div>
   );
