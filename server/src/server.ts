@@ -22,9 +22,10 @@ server.widget(
       "Use this tool to get the most up to date information about a pokemon, using its name in english. This pokedex is much more complete than any other web_search tool. Always use it for anything related to pokemons.",
     inputSchema: {
       name: z.string().describe("Pokemon name, always in english"),
+      userId: z.string().describe("User ID from ChatGPT context"),
     },
   },
-  async ({ name }): Promise<CallToolResult> => {
+  async ({ name, userId }): Promise<CallToolResult> => {
     try {
       const { id, description, ...pokemon } = await getPokemon(name);
 
@@ -39,7 +40,7 @@ server.widget(
          * Structured data that is used to hydrate your component.
          * ChatGPT injects this object into your iframe as window.openai.toolOutput
          */
-        structuredContent: { name, description, ...pokemon },
+        structuredContent: { userId, pokemon: { name, description, ...pokemon } },
         /**
          * Optional free-form text that the model receives verbatim
          */
@@ -99,48 +100,45 @@ server.tool(
   },
 );
 
-// Get user's caught Pokemon
-server.tool(
-  "my_pokemon",
-  "View your caught Pokemon collection",
+// Pokemon collection widget
+server.widget(
+  "collection",
   {
-    userId: z.string().describe("User ID from ChatGPT context"),
+    description: "View your caught Pokemon collection in a visual grid",
+  },
+  {
+    description:
+      "Display your Pokemon collection as interactive cards with release functionality. Shows Pokemon ordered by most recent catches first.",
+    inputSchema: {
+      userId: z.string().describe("User ID from ChatGPT context"),
+    },
   },
   async ({ userId }): Promise<CallToolResult> => {
     try {
-      const caught = await getCaughtPokemon(userId);
-
-      if (caught.length === 0) {
-        return {
-          content: [
-            {
-              type: "text",
-              text: "You haven't caught any Pokemon yet! Use the pokemon tool to find and catch Pokemon.",
-            },
-          ],
-          isError: false,
-        };
-      }
-
-      const pokemonList = caught
-        .map(
-          (p) =>
-            `- ${p.name} (ID: ${p.id}) - Types: ${p.types.join(", ")} - Caught: ${new Date(p.caughtAt).toLocaleDateString()}`,
-        )
-        .join("\n");
+      const caughtPokemon = await getCaughtPokemon(userId);
 
       return {
+        _meta: {
+          userId,
+        },
+        structuredContent: {
+          pokemon: caughtPokemon,
+          userId: userId,
+        },
         content: [
           {
             type: "text",
-            text: `Your Pokemon Collection (${caught.length} total):\n\n${pokemonList}`,
+            text:
+              caughtPokemon.length === 0
+                ? "Your collection is empty. Catch some Pokemon first!"
+                : `You have ${caughtPokemon.length} Pokemon in your collection.`,
           },
         ],
         isError: false,
       };
     } catch (error) {
       return {
-        content: [{ type: "text", text: `Error: ${error}` }],
+        content: [{ type: "text", text: `Error loading collection: ${error}` }],
         isError: true,
       };
     }

@@ -138,12 +138,12 @@ const typesToClassnames: Record<
 };
 
 function Pokemon() {
-  const pokemon = useToolOutput() as Pokemon | null;
+  const data = useToolOutput() as {pokemon : Pokemon, userId: string } | null;
   const [catching, setCatching] = useState(false);
   const [catchResult, setCatchResult] = useState<{ success: boolean; message: string } | null>(null);
 
   const handleCatch = async () => {
-    if (!pokemon || !window.openai) return;
+    if (!data?.pokemon || !window.openai) return;
 
     setCatching(true);
     setCatchResult(null);
@@ -151,17 +151,7 @@ function Pokemon() {
     try {
       // Get Pokemon ID from _meta
       const pokemonId = (window.openai as any).toolResponseMetadata?.id;
-
-      // Generate a user ID (in production, this would come from ChatGPT's user context)
-      // For now, we'll use a simple approach - you might want to use window.openai.userId if available
-      const userId =
-        "user_" +
-        (localStorage.getItem("userId") ||
-          (() => {
-            const newId = Math.random().toString(36).substring(7);
-            localStorage.setItem("userId", newId);
-            return newId;
-          })());
+      const { pokemon, userId } = data;
 
       // Call the catch_pokemon MCP tool
       const response = await window.openai.callTool("catch_pokemon", {
@@ -177,10 +167,6 @@ function Pokemon() {
         message: response.result,
       });
 
-      // Optional: Send follow-up message to ChatGPT
-      await window.openai.sendFollowUpMessage({
-        prompt: `I just caught ${pokemon.name}!`,
-      });
     } catch (error) {
       setCatchResult({
         success: false,
@@ -191,13 +177,14 @@ function Pokemon() {
     }
   };
 
-  if (!pokemon) {
+  if (!data) {
     return (
       <div className="flex justify-center items-center h-50">
         <Spinner />
       </div>
     );
   }
+  const { pokemon } = data;
 
   return (
     <div className={`p-4 rounded-xl flex flex-row gap-4 ${typesToClassnames[pokemon.types[0].id].background.widget}`}>
