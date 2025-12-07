@@ -1,12 +1,7 @@
-import fs from "fs/promises";
-import path from "path";
-import { fileURLToPath } from "url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-// Database file path
-const DB_PATH = path.join(__dirname, "../../data/caught-pokemon.json");
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 export type CaughtPokemon = {
   id: number;
@@ -17,65 +12,118 @@ export type CaughtPokemon = {
   types: string[];
 };
 
-type Database = {
-  caughtPokemon: CaughtPokemon[];
-};
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
-// Initialize database
-async function initDb(): Promise<void> {
+const DB_PATH = path.join(__dirname, "../../data/pokemon.db");
+
+function ensureDataDir(): void {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+}
+
+ensureDataDir();
+
+const sqlite = new DatabaseSync(DB_PATH);
+sqlite.exec("PRAGMA journal_mode = WAL");
+sqlite.exec(`
+  CREATE TABLE IF NOT EXISTS caught_pokemon (
+    pokemon_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    types_json TEXT NOT NULL,
+    caught_at TEXT NOT NULL,
+    UNIQUE(user_id, pokemon_id)
+  )
+`);
+
+const insertStmt = sqlite.prepare(
+  `
+    INSERT INTO caught_pokemon (pokemon_id, name, user_id, image_url, types_json, caught_at)
+    VALUES (@pokemonId, @name, @userId, @imageUrl, @typesJson, @caughtAt)
+  `,
+);
+
+const getByUserStmt = sqlite.prepare(
+  `
+    SELECT pokemon_id as id, name, user_id as userId, image_url as imageUrl, types_json as typesJson, caught_at as caughtAt
+    FROM caught_pokemon
+    WHERE user_id = ?
+    ORDER BY datetime(caught_at) DESC
+  `,
+);
+
+const deleteStmt = sqlite.prepare(
+  `
+    DELETE FROM caught_pokemon
+    WHERE user_id = ? AND pokemon_id = ?
+  `,
+);
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof (error as { code?: unknown }).code === "string" &&
+    (error as { code: string }).code.includes("SQLITE_CONSTRAINT")
+  );
+}
+
+function closeDatabase(): void {
   try {
-    await fs.access(DB_PATH);
+    sqlite.close();
   } catch {
-    // Create data directory if it doesn't exist
-    await fs.mkdir(path.dirname(DB_PATH), { recursive: true });
-    // Initialize empty database
-    await fs.writeFile(DB_PATH, JSON.stringify({ caughtPokemon: [] }, null, 2));
+    /* ignore close errors */
   }
 }
 
-// Read database
-async function readDb(): Promise<Database> {
-  await initDb();
-  const data = await fs.readFile(DB_PATH, "utf-8");
-  return JSON.parse(data);
-}
+process.on("exit", closeDatabase);
+process.on("SIGINT", closeDatabase);
+process.on("SIGTERM", closeDatabase);
 
-// Write database
-async function writeDb(db: Database): Promise<void> {
-  await fs.writeFile(DB_PATH, JSON.stringify(db, null, 2));
-}
-
-// Add caught Pokemon
 export async function catchPokemon(pokemon: Omit<CaughtPokemon, "caughtAt">): Promise<CaughtPokemon> {
-  const db = await readDb();
+  const caughtAt = new Date().toISOString();
 
-  // Check if already caught
-  const alreadyCaught = db.caughtPokemon.find((p) => p.id === pokemon.id && p.userId === pokemon.userId);
-
-  if (alreadyCaught) {
-    throw new Error(`You've already caught ${pokemon.name}!`);
+  try {
+    insertStmt.run({
+      pokemonId: pokemon.id,
+      name: pokemon.name,
+      userId: pokemon.userId,
+      imageUrl: pokemon.imageUrl,
+      typesJson: JSON.stringify(pokemon.types),
+      caughtAt,
+    });
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      throw new Error(`You've already caught ${pokemon.name}!`);
+    }
+    throw error;
   }
 
-  const caughtPokemon: CaughtPokemon = {
-    ...pokemon,
-    caughtAt: new Date().toISOString(),
-  };
-
-  db.caughtPokemon.push(caughtPokemon);
-  await writeDb(db);
-
-  return caughtPokemon;
+  return { ...pokemon, caughtAt };
 }
 
-// Get caught Pokemon for a user
 export async function getCaughtPokemon(userId: string): Promise<CaughtPokemon[]> {
-  const db = await readDb();
-  return db.caughtPokemon.filter((p) => p.userId === userId);
+  const rows = getByUserStmt.all(userId) as {
+    id: number;
+    name: string;
+    userId: string;
+    imageUrl: string;
+    typesJson: string;
+    caughtAt: string;
+  }[];
+
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    userId: row.userId,
+    imageUrl: row.imageUrl,
+    types: JSON.parse(row.typesJson),
+    caughtAt: row.caughtAt,
+  }));
 }
 
-// Release a Pokemon
 export async function releasePokemon(userId: string, pokemonId: number): Promise<void> {
-  const db = await readDb();
-  db.caughtPokemon = db.caughtPokemon.filter((p) => !(p.userId === userId && p.id === pokemonId));
-  await writeDb(db);
+  deleteStmt.run(userId, pokemonId);
 }
